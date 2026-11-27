@@ -14,6 +14,16 @@ export type NewBookmark = {
   category: string;
 };
 
+export type SearchScope = 'All' | 'Notes' | 'Bookmarks';
+
+export type ContentSearchResult = {
+  id: string;
+  type: 'note' | 'bookmark';
+  title: string;
+  description: string;
+  updatedAt: Date;
+};
+
 export const observeNotes = (database: Database) =>
   database.get<Note>('notes').query(Q.sortBy('updated_at', Q.desc)).observe();
 
@@ -25,6 +35,43 @@ export const observeNote = (database: Database, id: string) =>
 
 export const observeBookmark = (database: Database, id: string) =>
   database.get<Bookmark>('bookmarks').findAndObserve(id);
+
+export function searchContent(
+  notes: Note[],
+  bookmarks: Bookmark[],
+  query: string,
+  scope: SearchScope,
+): ContentSearchResult[] {
+  const term = query.trim().toLowerCase();
+  if (!term) return [];
+
+  const noteResults = scope === 'Bookmarks'
+    ? []
+    : notes
+      .filter((note) => `${note.title} ${note.content} ${note.category}`.toLowerCase().includes(term))
+      .map((note) => ({
+        id: note.id,
+        type: 'note' as const,
+        title: note.title,
+        description: note.content || note.category,
+        updatedAt: note.updatedAt,
+      }));
+
+  const bookmarkResults = scope === 'Notes'
+    ? []
+    : bookmarks
+      .filter((bookmark) => `${bookmark.title} ${bookmark.url} ${bookmark.category}`.toLowerCase().includes(term))
+      .map((bookmark) => ({
+        id: bookmark.id,
+        type: 'bookmark' as const,
+        title: bookmark.title,
+        description: bookmark.url,
+        updatedAt: bookmark.updatedAt,
+      }));
+
+  return [...noteResults, ...bookmarkResults]
+    .sort((first, second) => second.updatedAt.getTime() - first.updatedAt.getTime());
+}
 
 export async function createNote(database: Database, values: NewNote) {
   if (!values.title.trim()) {
