@@ -8,8 +8,13 @@ import {
   View,
 } from 'react-native';
 import { useDatabase, withObservables } from '@nozbe/watermelondb/react';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
+import type { Database } from '@nozbe/watermelondb';
+import Bookmark from '../infra/models/Bookmark';
+import Note from '../infra/models/Note';
 import Task from '../infra/models/Task';
+import * as contentController from '../controllers/contentController';
+import * as taskController from '../controllers/taskController';
 import {
   Chip,
   colors,
@@ -20,56 +25,6 @@ import {
   PrimaryButton,
   SectionHeading,
 } from './ui';
-
-const notes = [
-  {
-    title: 'Python Best Practices',
-    category: 'Programming',
-    excerpt: 'Clean code, better performance...',
-    updated: '2h ago',
-    icon: '💻',
-    tint: '#F6E8D6',
-  },
-  {
-    title: 'Productivity Tips',
-    category: 'Personal',
-    excerpt: 'Small habits, big changes...',
-    updated: '1d ago',
-    icon: '🌱',
-    tint: '#E8F4E9',
-  },
-  {
-    title: 'Project Ideas',
-    category: 'Ideas',
-    excerpt: 'AI-powered learning app...',
-    updated: '2d ago',
-    icon: '✨',
-    tint: '#EEE8FF',
-  },
-  {
-    title: 'Travel Bucket List',
-    category: 'Personal',
-    excerpt: 'Japan, Iceland, New Zealand...',
-    updated: '3d ago',
-    icon: '🗺️',
-    tint: '#E5F0F7',
-  },
-  {
-    title: 'Book Summary: Atomic Habits',
-    category: 'Reading',
-    excerpt: 'Key takeaways and notes...',
-    updated: '4d ago',
-    icon: '📚',
-    tint: '#F8E8E8',
-  },
-];
-
-const bookmarks = [
-  { title: 'React Native Best Practices', url: 'https://reactnative.dev', category: 'Tech', icon: '⚛️', tint: '#E4F4FB' },
-  { title: 'The Future of AI', url: 'https://openai.com', category: 'Read Later', icon: '🤖', tint: '#E9EEFF' },
-  { title: 'Design Systems Made Easy', url: 'https://www.figma.com', category: 'Design', icon: '🎨', tint: '#F5E9FF' },
-  { title: 'Productivity Tools for Developers', url: 'https://notion.so', category: 'Read Later', icon: '🧰', tint: '#F4EEE5' },
-];
 
 function PageTitle({
   title,
@@ -185,7 +140,7 @@ const ObservedTaskRow = withObservables(['task'], ({ task }: { task: Task }) => 
 ));
 
 const ObservedTaskList = withObservables([], ({ database }: { database: ReturnType<typeof useDatabase> }) => ({
-  tasks: database.get<Task>('tasks').query(),
+  tasks: taskController.observeTasks(database),
 }))(({ tasks }: { tasks: Task[] }) => (
   <View style={screenStyles.taskList}>
     {tasks.length ? tasks.map((task) => <ObservedTaskRow key={task.id} task={task} />) : (
@@ -197,18 +152,20 @@ const ObservedTaskList = withObservables([], ({ database }: { database: ReturnTy
 function QuickTasks() {
   const database = useDatabase();
   const [title, setTitle] = useState('');
+  const [error, setError] = useState('');
 
   const addTask = async () => {
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
 
-    await database.write(async () => {
-      await database.get<Task>('tasks').create((task) => {
-        task.title = trimmedTitle;
-        task.isDone = false;
-      });
-    });
-    setTitle('');
+    try {
+      await taskController.createTask(database, trimmedTitle);
+      setTitle('');
+      setError('');
+    } catch (cause) {
+      console.error('Unable to create task:', cause);
+      setError('Could not save this task. Please try again.');
+    }
   };
 
   return (
@@ -228,12 +185,56 @@ function QuickTasks() {
           <Icon name="plus" color={colors.surface} />
         </Pressable>
       </View>
+      {error ? <Text style={screenStyles.rowDescription}>{error}</Text> : null}
       <ObservedTaskList database={database} />
     </View>
   );
 }
 
-export function HomeScreen() {
+function openContent(id: string, type: 'note' | 'bookmark' = 'note') {
+  router.push({ pathname: '/note', params: { id, type } });
+}
+
+function relativeTime(date: Date) {
+  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60_000));
+  if (elapsedMinutes < 1) return 'Just now';
+  if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) return `${elapsedHours}h ago`;
+  const elapsedDays = Math.floor(elapsedHours / 24);
+  return `${elapsedDays}d ago`;
+}
+
+function HomeScreenView({
+  notes,
+  bookmarks,
+  tasks,
+}: {
+  notes: Note[];
+  bookmarks: Bookmark[];
+  tasks: Task[];
+}) {
+  const recentItems = [
+    ...notes.map((note) => ({
+      id: note.id,
+      type: 'note' as const,
+      title: note.title,
+      description: note.content || note.category,
+      updatedAt: note.updatedAt,
+      icon: '📝',
+      tint: '#FFF0DB',
+    })),
+    ...bookmarks.map((bookmark) => ({
+      id: bookmark.id,
+      type: 'bookmark' as const,
+      title: bookmark.title,
+      description: bookmark.url,
+      updatedAt: bookmark.updatedAt,
+      icon: '🔖',
+      tint: '#EEE8FF',
+    })),
+  ].sort((first, second) => second.updatedAt.getTime() - first.updatedAt.getTime()).slice(0, 3);
+
   return (
     <Page contentStyle={screenStyles.homeContent}>
       <Header
@@ -249,16 +250,16 @@ export function HomeScreen() {
           <Icon name="menu" size={19} />
         </Pressable>
         <View>
-          <Text style={screenStyles.greetingTitle}>Hello, Alex 👋</Text>
+          <Text style={screenStyles.greetingTitle}>Your Second Brain</Text>
           <Text style={screenStyles.greetingSub}>Your knowledge hub</Text>
         </View>
       </View>
       <View style={screenStyles.statsCard}>
-        <Stat icon="▤" value="128" label="Notes" tint="#EEE8FF" />
+        <Stat icon="▤" value={String(notes.length)} label="Notes" tint="#EEE8FF" />
         <View style={screenStyles.statDivider} />
-        <Stat icon="▮" value="42" label="Bookmarks" tint="#EEE8FF" />
+        <Stat icon="▮" value={String(bookmarks.length)} label="Bookmarks" tint="#EEE8FF" />
         <View style={screenStyles.statDivider} />
-        <Stat icon="✦" value="12" label="Day Streak" tint="#FFF0DB" />
+        <Stat icon="✓" value={String(tasks.length)} label="Tasks" tint="#FFF0DB" />
       </View>
       <SectionHeading
         title="Recent Activity"
@@ -266,36 +267,23 @@ export function HomeScreen() {
         onAction={() => router.push('/(tabs)/notes')}
       />
       <View style={screenStyles.activityCard}>
-        <ActivityRow
-          title="Python Best Practices"
-          description="Clean code, better performance..."
-          time="2h ago"
-          icon="📄"
-          tint="#FFF0DB"
-          onPress={() => router.push('/note')}
-        />
-        <ActivityRow
-          title="Machine Learning Guide"
-          description="Neural networks and more..."
-          time="3h ago"
-          icon="🔖"
-          tint="#EEE8FF"
-          onPress={() => router.push('/note')}
-        />
-        <ActivityRow
-          title="Travel Bucket List"
-          description="Japan, Iceland, New Zealand..."
-          time="1d ago"
-          icon="🗺️"
-          tint="#E4F2FA"
-          onPress={() => router.push('/note')}
-        />
+        {recentItems.length ? recentItems.map((item) => (
+          <ActivityRow
+            key={`${item.type}:${item.id}`}
+            title={item.title}
+            description={item.description}
+            time={relativeTime(item.updatedAt)}
+            icon={item.icon}
+            tint={item.tint}
+            onPress={() => openContent(item.id, item.type)}
+          />
+        )) : <Text style={screenStyles.emptyTasks}>Your recent notes and bookmarks will appear here.</Text>}
       </View>
       <Pressable style={screenStyles.graphBanner} onPress={() => router.push('/knowledge-graph')}>
         <View style={screenStyles.graphBannerIcon}><Icon name="graph" color={colors.purple} /></View>
         <View style={screenStyles.graphBannerCopy}>
           <Text style={screenStyles.graphBannerTitle}>Explore your knowledge graph</Text>
-          <Text style={screenStyles.graphBannerText}>See how your ideas connect</Text>
+          <Text style={screenStyles.graphBannerText}>Open your saved notes</Text>
         </View>
         <Text style={screenStyles.graphArrow}>›</Text>
       </Pressable>
@@ -305,6 +293,20 @@ export function HomeScreen() {
       </Pressable>
     </Page>
   );
+}
+
+const ObservedHomeScreen = withObservables(
+  [],
+  ({ database }: { database: Database }) => ({
+    notes: contentController.observeNotes(database),
+    bookmarks: contentController.observeBookmarks(database),
+    tasks: taskController.observeTasks(database),
+  }),
+)(HomeScreenView);
+
+export function HomeScreen() {
+  const database = useDatabase();
+  return <ObservedHomeScreen database={database} />;
 }
 
 function Stat({ icon, value, label, tint }: { icon: string; value: string; label: string; tint: string }) {
@@ -319,9 +321,9 @@ function Stat({ icon, value, label, tint }: { icon: string; value: string; label
   );
 }
 
-export function NotesScreen() {
+function NotesScreenView({ notes }: { notes: Note[] }) {
   const [filter, setFilter] = useState('All');
-  const categories = ['All', 'Personal', 'Work', 'Ideas'];
+  const categories = ['All', ...new Set(notes.map((note) => note.category).filter(Boolean))];
   const visibleNotes = filter === 'All' ? notes : notes.filter((note) => note.category === filter);
 
   return (
@@ -331,27 +333,23 @@ export function NotesScreen() {
         right={
           <>
             <IconButton name="search" onPress={() => router.push('/(tabs)/search')} />
-            <IconButton name="filter" onPress={() => setFilter(filter === 'All' ? 'Work' : 'All')} />
+            <IconButton name="filter" onPress={() => setFilter(filter === 'All' ? categories[1] ?? 'All' : 'All')} />
           </>
         }
       />
       <HorizontalChips options={categories} selected={filter} onSelect={setFilter} />
       <View style={screenStyles.listCard}>
-        {visibleNotes.map((note, index) => (
-          <Pressable key={note.title} onPress={() => router.push('/note')} style={screenStyles.noteListRow}>
+        {visibleNotes.length ? visibleNotes.map((note) => (
+          <Pressable key={note.id} onPress={() => openContent(note.id)} style={screenStyles.noteListRow}>
             <View style={screenStyles.noteListCopy}>
               <Text style={screenStyles.rowTitle}>{note.title}</Text>
-              <Text numberOfLines={1} style={screenStyles.rowDescription}>{note.excerpt}</Text>
-              <Text style={screenStyles.rowTime}>{note.updated}</Text>
+              <Text numberOfLines={1} style={screenStyles.rowDescription}>{note.content || note.category}</Text>
+              <Text style={screenStyles.rowTime}>{relativeTime(note.updatedAt)}</Text>
             </View>
-            {index === 0 ? <Text style={screenStyles.pin}>•</Text> : null}
-            {note.title === 'Travel Bucket List' ? (
-              <View style={[screenStyles.smallPreview, { backgroundColor: note.tint }]}>
-                <Text style={screenStyles.smallPreviewEmoji}>{note.icon}</Text>
-              </View>
-            ) : <Icon name="more" size={20} color={colors.faint} />}
+            {note.isPinned ? <Text style={screenStyles.pin}>•</Text> : null}
+            <Icon name="more" size={20} color={colors.faint} />
           </Pressable>
-        ))}
+        )) : <Text style={screenStyles.emptyTasks}>{notes.length ? 'No notes in this category.' : 'No notes yet. Create one to get started.'}</Text>}
       </View>
       <Pressable accessibilityRole="button" onPress={() => router.push('/create')} style={screenStyles.fab}>
         <Icon name="plus" size={28} color={colors.surface} />
@@ -360,9 +358,21 @@ export function NotesScreen() {
   );
 }
 
-export function BookmarksScreen() {
+const ObservedNotesScreen = withObservables(
+  [],
+  ({ database }: { database: Database }) => ({
+    notes: contentController.observeNotes(database),
+  }),
+)(NotesScreenView);
+
+export function NotesScreen() {
+  const database = useDatabase();
+  return <ObservedNotesScreen database={database} />;
+}
+
+function BookmarksScreenView({ bookmarks }: { bookmarks: Bookmark[] }) {
   const [filter, setFilter] = useState('All');
-  const categories = ['All', 'Read Later', 'Tech', 'Design'];
+  const categories = ['All', ...new Set(bookmarks.map((item) => item.category).filter(Boolean))];
   const visibleBookmarks = filter === 'All' ? bookmarks : bookmarks.filter((item) => item.category === filter);
 
   return (
@@ -372,16 +382,16 @@ export function BookmarksScreen() {
         right={
           <>
             <IconButton name="search" onPress={() => router.push('/(tabs)/search')} />
-            <IconButton name="filter" onPress={() => setFilter(filter === 'All' ? 'Tech' : 'All')} />
+            <IconButton name="filter" onPress={() => setFilter(filter === 'All' ? categories[1] ?? 'All' : 'All')} />
           </>
         }
       />
       <HorizontalChips options={categories} selected={filter} onSelect={setFilter} />
       <View style={screenStyles.bookmarkList}>
-        {visibleBookmarks.map((item) => (
-          <Pressable key={item.title} onPress={() => router.push('/note')} style={screenStyles.bookmarkRow}>
-            <View style={[screenStyles.bookmarkThumb, { backgroundColor: item.tint }]}>
-              <Text style={screenStyles.bookmarkEmoji}>{item.icon}</Text>
+        {visibleBookmarks.length ? visibleBookmarks.map((item) => (
+          <Pressable key={item.id} onPress={() => openContent(item.id, 'bookmark')} style={screenStyles.bookmarkRow}>
+            <View style={[screenStyles.bookmarkThumb, { backgroundColor: '#EEE8FF' }]}>
+              <Text style={screenStyles.bookmarkEmoji}>🔖</Text>
             </View>
             <View style={screenStyles.bookmarkCopy}>
               <Text style={screenStyles.rowTitle}>{item.title}</Text>
@@ -389,7 +399,7 @@ export function BookmarksScreen() {
             </View>
             <Icon name="more" size={20} color={colors.faint} />
           </Pressable>
-        ))}
+        )) : <Text style={screenStyles.emptyTasks}>{bookmarks.length ? 'No bookmarks in this category.' : 'No bookmarks yet. Save a link to get started.'}</Text>}
       </View>
       <Pressable accessibilityRole="button" onPress={() => router.push('/create')} style={screenStyles.fab}>
         <Icon name="plus" size={28} color={colors.surface} />
@@ -398,12 +408,34 @@ export function BookmarksScreen() {
   );
 }
 
-export function SearchScreen() {
+const ObservedBookmarksScreen = withObservables(
+  [],
+  ({ database }: { database: Database }) => ({
+    bookmarks: contentController.observeBookmarks(database),
+  }),
+)(BookmarksScreenView);
+
+export function BookmarksScreen() {
+  const database = useDatabase();
+  return <ObservedBookmarksScreen database={database} />;
+}
+
+function SearchScreenView({
+  notes,
+  bookmarks,
+}: {
+  notes: Note[];
+  bookmarks: Bookmark[];
+}) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('Notes');
-  const searchItems = [...notes.map((item) => item.title), ...bookmarks.map((item) => item.title)];
-  const matches = query.trim()
-    ? searchItems.filter((item) => item.toLowerCase().includes(query.trim().toLowerCase()))
+  const normalizedQuery = query.trim().toLowerCase();
+  const matches = normalizedQuery
+    ? filter === 'Notes'
+      ? notes.filter((note) => `${note.title} ${note.content} ${note.category}`.toLowerCase().includes(normalizedQuery))
+        .map((note) => ({ id: note.id, type: 'note' as const, title: note.title }))
+      : bookmarks.filter((bookmark) => `${bookmark.title} ${bookmark.url} ${bookmark.category}`.toLowerCase().includes(normalizedQuery))
+        .map((bookmark) => ({ id: bookmark.id, type: 'bookmark' as const, title: bookmark.title }))
     : [];
 
   return (
@@ -423,46 +455,47 @@ export function SearchScreen() {
           <Pressable onPress={() => setQuery('')}><Icon name="close" size={20} color={colors.muted} /></Pressable>
         ) : null}
       </View>
-      <HorizontalChips options={['Notes', 'Bookmarks', 'Tags']} selected={filter} onSelect={setFilter} />
+      <HorizontalChips options={['Notes', 'Bookmarks']} selected={filter} onSelect={setFilter} />
       {query ? (
         <View style={screenStyles.searchResults}>
           <SectionHeading title={matches.length ? 'Results' : 'No results'} />
           {matches.map((item) => (
-            <Pressable key={item} onPress={() => router.push('/note')} style={screenStyles.searchResultRow}>
-              <Text style={screenStyles.rowTitle}>{item}</Text>
+            <Pressable
+              key={`${item.type}:${item.id}`}
+              onPress={() => openContent(item.id, item.type)}
+              style={screenStyles.searchResultRow}
+            >
+              <Text style={screenStyles.rowTitle}>{item.title}</Text>
               <Icon name="back" size={18} color={colors.faint} />
             </Pressable>
           ))}
         </View>
       ) : (
         <>
-          <SectionHeading title="Recent Searches" action="Clear all" />
-          <View style={screenStyles.recentSearches}>
-            {['python', 'productivity', 'design inspiration'].map((term) => (
-              <Pressable key={term} onPress={() => setQuery(term)} style={screenStyles.recentSearchRow}>
-                <Text style={screenStyles.clockIcon}>◷</Text>
-                <Text style={screenStyles.recentSearchText}>{term}</Text>
-              </Pressable>
-            ))}
-          </View>
-          <SectionHeading title="Suggested topics" />
-          <View style={screenStyles.topicGrid}>
-            {['Learning', 'Ideas', 'Reading', 'Projects'].map((topic) => (
-              <Pressable key={topic} onPress={() => setQuery(topic.toLowerCase())} style={screenStyles.topicCard}>
-                <Text style={screenStyles.topicEmoji}>{topic === 'Learning' ? '🧠' : topic === 'Ideas' ? '✨' : topic === 'Reading' ? '📚' : '🚀'}</Text>
-                <Text style={screenStyles.topicName}>{topic}</Text>
-              </Pressable>
-            ))}
-          </View>
+          <SectionHeading title="Search your saved content" />
+          <Text style={screenStyles.rowDescription}>Find matching notes and bookmarks by title, content, category, or URL.</Text>
         </>
       )}
     </Page>
   );
 }
 
+const ObservedSearchScreen = withObservables(
+  [],
+  ({ database }: { database: Database }) => ({
+    notes: contentController.observeNotes(database),
+    bookmarks: contentController.observeBookmarks(database),
+  }),
+)(SearchScreenView);
+
+export function SearchScreen() {
+  const database = useDatabase();
+  return <ObservedSearchScreen database={database} />;
+}
+
 export function SettingsScreen() {
   const rows = [
-    { icon: '♧', title: 'Sync Status', detail: 'Up to date', green: true },
+    { icon: '▤', title: 'Data location', detail: 'Stored on this device' },
     { icon: '◐', title: 'Appearance', detail: 'System' },
     { icon: '♧', title: 'Notifications', detail: '' },
     { icon: '▤', title: 'Data & Storage', detail: '' },
@@ -476,10 +509,10 @@ export function SettingsScreen() {
     <Page>
       <Header title="Settings" />
       <Pressable style={screenStyles.profileCard}>
-        <View style={screenStyles.avatar}><Text style={screenStyles.avatarText}>A</Text></View>
+        <View style={screenStyles.avatar}><Text style={screenStyles.avatarText}>🧠</Text></View>
         <View style={screenStyles.profileCopy}>
-          <Text style={screenStyles.profileName}>Alex Johnson</Text>
-          <Text style={screenStyles.rowDescription}>alex@example.com</Text>
+          <Text style={screenStyles.profileName}>On-device profile</Text>
+          <Text style={screenStyles.rowDescription}>No account connected</Text>
         </View>
         <Text style={screenStyles.chevron}>›</Text>
       </Pressable>
@@ -488,8 +521,7 @@ export function SettingsScreen() {
           <Pressable key={row.title} style={screenStyles.settingRow}>
             <Text style={screenStyles.settingIcon}>{row.icon}</Text>
             <Text style={screenStyles.settingTitle}>{row.title}</Text>
-            {row.green ? <Text style={screenStyles.syncStatus}>● Up to date</Text> : null}
-            {row.detail && !row.green ? <Text style={screenStyles.settingDetail}>{row.detail}</Text> : null}
+            {row.detail ? <Text style={screenStyles.settingDetail}>{row.detail}</Text> : null}
             {row.title === 'Notifications' ? <View style={screenStyles.toggle}><View style={screenStyles.toggleKnob} /></View> : null}
             <Text style={screenStyles.chevron}>›</Text>
           </Pressable>
@@ -503,107 +535,263 @@ export function SettingsScreen() {
   );
 }
 
-export function KnowledgeGraphScreen() {
+function KnowledgeGraphView({ notes }: { notes: Note[] }) {
+  const graphSlots = [
+    { left: '51%', top: 26 },
+    { right: '2%', top: 133 },
+    { left: '50%', top: 154 },
+    { left: '5%', top: 167 },
+    { left: '50%', top: 286 },
+  ];
+  const graphTints = ['#EEE8FF', '#E8F3FF', '#F6E8D6', '#F0E9FF', '#E9E5FF'];
+
   return (
     <Page contentStyle={screenStyles.graphPage}>
       <Header title="Knowledge Graph" onBack={() => router.back()} />
-      <Text style={screenStyles.graphDescription}>Ideas become more powerful when they connect.</Text>
+      <Text style={screenStyles.graphDescription}>Your latest notes. Tap a node to open it.</Text>
       <View style={screenStyles.graphCanvas}>
-        <View style={[screenStyles.graphLine, { left: '50%', top: 135, width: 110, transform: [{ rotate: '-31deg' }] }]} />
-        <View style={[screenStyles.graphLine, { left: '42%', top: 183, width: 115, transform: [{ rotate: '29deg' }] }]} />
-        <View style={[screenStyles.graphLine, { left: '50%', top: 230, width: 105, transform: [{ rotate: '90deg' }] }]} />
-        <View style={[screenStyles.graphLine, { left: '24%', top: 168, width: 93, transform: [{ rotate: '-6deg' }] }]} />
-        <GraphNode label="Machine\nLearning" style={{ left: '51%', top: 26 }} tint="#EEE8FF" />
-        <GraphNode label="Data Science" style={{ right: '2%', top: 133 }} tint="#E8F3FF" />
-        <GraphNode label="Python" style={{ left: '50%', top: 154 }} tint={colors.purple} current />
-        <GraphNode label="Programming" style={{ left: '5%', top: 167 }} tint="#F0E9FF" />
-        <GraphNode label="Web\nDevelopment" style={{ left: '50%', top: 286 }} tint="#E9E5FF" />
-        <View style={screenStyles.graphLegend}>
-          <Text style={screenStyles.legendCurrent}>●</Text><Text style={screenStyles.legendText}>Current Note</Text>
-          <Text style={screenStyles.legendRelated}>●</Text><Text style={screenStyles.legendText}>Related Note</Text>
-        </View>
+        {notes.slice(0, graphSlots.length).map((note, index) => (
+          <GraphNode
+            key={note.id}
+            note={note}
+            style={graphSlots[index]}
+            tint={graphTints[index]}
+            onPress={() => openContent(note.id)}
+          />
+        ))}
+        {!notes.length ? <Text style={screenStyles.emptyTasks}>Create notes to see them here.</Text> : null}
       </View>
+      {notes.length > graphSlots.length ? (
+        <Text style={screenStyles.graphDescription}>Showing the {graphSlots.length} latest notes above.</Text>
+      ) : null}
+      <SectionHeading
+        title="Saved notes"
+        action="See all →"
+        onAction={() => router.push('/(tabs)/notes')}
+      />
     </Page>
   );
+}
+
+const ObservedKnowledgeGraph = withObservables(
+  [],
+  ({ database }: { database: Database }) => ({
+    notes: contentController.observeNotes(database),
+  }),
+)(KnowledgeGraphView);
+
+export function KnowledgeGraphScreen() {
+  const database = useDatabase();
+  return <ObservedKnowledgeGraph database={database} />;
 }
 
 function GraphNode({
-  label,
+  note,
   style,
   tint,
-  current = false,
+  onPress,
 }: {
-  label: string;
+  note: Note;
   style: object;
   tint: string;
-  current?: boolean;
+  onPress: () => void;
 }) {
   return (
-    <View style={[screenStyles.graphNode, style, { backgroundColor: tint }, current && screenStyles.graphNodeCurrent]}>
-      <Text style={[screenStyles.graphNodeText, current && screenStyles.graphNodeTextCurrent]}>{label}</Text>
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={[screenStyles.graphNode, style, { backgroundColor: tint }]}
+    >
+      <Text numberOfLines={2} style={screenStyles.graphNodeText}>{note.title}</Text>
+      <Text numberOfLines={1} style={screenStyles.graphNodeCategory}>{note.category}</Text>
+    </Pressable>
   );
 }
 
-export function NoteDetailScreen() {
-  const [checked, setChecked] = useState([true, true, false, false]);
-  const checklist = [
-    'Follow PEP 8 style guide',
-    'Use meaningful variable names',
-    'Write docstrings',
-    'Keep functions small',
-  ];
+function NoteDetailView({ note, database }: { note: Note; database: Database }) {
+  const [title, setTitle] = useState(note.title);
+  const [content, setContent] = useState(note.content);
+  const [category, setCategory] = useState(note.category);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    if (!title.trim()) {
+      setError('A note title is required.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await contentController.updateNote(database, note, { title, content, category });
+      setError('');
+    } catch (cause) {
+      console.error('Unable to update note:', cause);
+      setError('Could not save your changes. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    try {
+      await contentController.deleteNote(database, note);
+      router.back();
+    } catch (cause) {
+      console.error('Unable to delete note:', cause);
+      setError('Could not delete this note. Please try again.');
+    }
+  };
+
+  const togglePin = async () => {
+    try {
+      await contentController.toggleNotePin(database, note);
+    } catch (cause) {
+      console.error('Unable to update note pin:', cause);
+      setError('Could not update the pinned state. Please try again.');
+    }
+  };
 
   return (
     <Page>
-      <Header
-        onBack={() => router.back()}
-        right={
-          <>
-            <IconButton name="share" onPress={() => {}} />
-            <IconButton name="more" onPress={() => {}} />
-          </>
-        }
+      <Header title="Note" onBack={() => router.back()} />
+      <TextInput
+        accessibilityLabel="Note title"
+        value={title}
+        onChangeText={setTitle}
+        placeholder="Give it a title"
+        placeholderTextColor={colors.faint}
+        style={screenStyles.detailTitleInput}
       />
-      <View style={screenStyles.detailTags}>
-        <Chip label="Work" selected />
-        <Chip label="Programming" />
-      </View>
-      <Text style={screenStyles.detailTitle}>Python Best Practices</Text>
-      <View style={screenStyles.heroImage}>
-        <Text style={screenStyles.heroEmoji}>💻</Text>
-        <Text style={screenStyles.heroCaption}>PYTHON · CLEAN CODE</Text>
-      </View>
-      <Text style={screenStyles.articleText}>
-        Here are some essential Python best practices to write clean, efficient and maintainable code:
-      </Text>
-      <View style={screenStyles.checklist}>
-        {checklist.map((item, index) => (
-          <Pressable
-            key={item}
-            onPress={() => setChecked((current) => current.map((value, i) => (i === index ? !value : value)))}
-            style={screenStyles.checklistRow}
-          >
-            <View style={[screenStyles.checkbox, checked[index] && screenStyles.checkboxChecked]}>
-              {checked[index] ? <Icon name="check" size={12} color={colors.surface} /> : null}
-            </View>
-            <Text style={screenStyles.checklistText}>{item}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={screenStyles.editorToolbar}>
-        {['B', 'I', '☷', '☑', '◎', '↗'].map((tool) => (
-          <Pressable key={tool} style={screenStyles.editorTool}><Text style={screenStyles.editorToolText}>{tool}</Text></Pressable>
-        ))}
-      </View>
+      <TextInput
+        accessibilityLabel="Note category"
+        value={category}
+        onChangeText={setCategory}
+        placeholder="Category"
+        placeholderTextColor={colors.faint}
+        style={screenStyles.categoryInput}
+      />
+      <TextInput
+        accessibilityLabel="Note content"
+        value={content}
+        onChangeText={setContent}
+        placeholder="Start writing..."
+        placeholderTextColor={colors.faint}
+        multiline
+        textAlignVertical="top"
+        style={screenStyles.detailContentInput}
+      />
+      <Pressable onPress={() => void togglePin()} style={screenStyles.pinAction}>
+        <Text style={screenStyles.pinActionText}>{note.isPinned ? 'Unpin note' : 'Pin note'}</Text>
+      </Pressable>
+      {error ? <Text style={screenStyles.formError}>{error}</Text> : null}
+      <PrimaryButton
+        label={saving ? 'Saving...' : 'Save changes'}
+        onPress={() => void save()}
+      />
+      <Pressable onPress={() => void remove()} style={screenStyles.cancelButton}>
+        <Text style={screenStyles.deleteText}>Delete note</Text>
+      </Pressable>
     </Page>
   );
+}
+
+function BookmarkDetailView({
+  bookmark,
+  database,
+}: {
+  bookmark: Bookmark;
+  database: Database;
+}) {
+  const [error, setError] = useState('');
+
+  const remove = async () => {
+    try {
+      await contentController.deleteBookmark(database, bookmark);
+      router.back();
+    } catch (cause) {
+      console.error('Unable to delete bookmark:', cause);
+      setError('Could not remove this bookmark. Please try again.');
+    }
+  };
+
+  return (
+    <Page>
+      <Header title="Bookmark" onBack={() => router.back()} />
+      <Text style={screenStyles.detailTitle}>{bookmark.title}</Text>
+      <Chip label={bookmark.category} selected />
+      <Text style={screenStyles.articleText}>{bookmark.url}</Text>
+      {error ? <Text style={screenStyles.formError}>{error}</Text> : null}
+      <Pressable onPress={() => void remove()} style={screenStyles.cancelButton}>
+        <Text style={screenStyles.deleteText}>Remove bookmark</Text>
+      </Pressable>
+    </Page>
+  );
+}
+
+const ObservedNoteDetail = withObservables(
+  ['id'],
+  ({ id, database }: { id: string; database: Database }) => ({
+    note: contentController.observeNote(database, id),
+  }),
+)(NoteDetailView);
+
+const ObservedBookmarkDetail = withObservables(
+  ['id'],
+  ({ id, database }: { id: string; database: Database }) => ({
+    bookmark: contentController.observeBookmark(database, id),
+  }),
+)(BookmarkDetailView);
+
+export function NoteDetailScreen() {
+  const { id, type } = useLocalSearchParams<{ id?: string; type?: string }>();
+  const database = useDatabase();
+
+  if (!id) {
+    return (
+      <Page>
+        <Header title="Content not found" onBack={() => router.back()} />
+        <Text style={screenStyles.emptyTasks}>Open a note or bookmark from your library.</Text>
+      </Page>
+    );
+  }
+
+  return type === 'bookmark'
+    ? <ObservedBookmarkDetail id={id} database={database} />
+    : <ObservedNoteDetail id={id} database={database} />;
 }
 
 export function CreateScreen() {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [type, setType] = useState('New Note');
+  const [url, setUrl] = useState('');
+  const [category, setCategory] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const database = useDatabase();
+
+  const save = async () => {
+    if (!title.trim()) {
+      setError(type === 'Save Link' ? 'A bookmark title is required.' : 'A note title is required.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (type === 'Save Link') {
+        await contentController.createBookmark(database, { title, url, category });
+      } else {
+        await contentController.createNote(database, { title, content: body, category });
+      }
+      router.back();
+    } catch (cause) {
+      console.error('Unable to save content:', cause);
+      setError(cause instanceof Error ? cause.message : 'Could not save. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <Page contentStyle={screenStyles.createPage}>
@@ -613,7 +801,6 @@ export function CreateScreen() {
         {[
           { title: 'New Note', subtitle: 'Write a note', icon: '📝' },
           { title: 'Save Link', subtitle: 'Add a bookmark', icon: '🔗' },
-          { title: 'Upload File', subtitle: 'Images, PDFs, more', icon: '📁' },
         ].map((option) => (
           <Pressable
             key={option.title}
@@ -631,22 +818,43 @@ export function CreateScreen() {
       <TextInput
         value={title}
         onChangeText={setTitle}
-        placeholder={type === 'Save Link' ? 'Paste a link' : 'Give it a title'}
+        placeholder="Give it a title"
         placeholderTextColor={colors.faint}
         style={screenStyles.createTitleInput}
       />
+      {type === 'Save Link' ? (
+        <TextInput
+          value={url}
+          onChangeText={setUrl}
+          placeholder="https://example.com"
+          placeholderTextColor={colors.faint}
+          autoCapitalize="none"
+          keyboardType="url"
+          style={screenStyles.createTitleInput}
+        />
+      ) : null}
       <TextInput
-        value={body}
-        onChangeText={setBody}
-        placeholder="Start writing..."
+        value={category}
+        onChangeText={setCategory}
+        placeholder="Category (optional)"
         placeholderTextColor={colors.faint}
-        multiline
-        textAlignVertical="top"
-        style={screenStyles.createBodyInput}
+        style={screenStyles.createTitleInput}
       />
+      {type === 'New Note' ? (
+        <TextInput
+          value={body}
+          onChangeText={setBody}
+          placeholder="Start writing..."
+          placeholderTextColor={colors.faint}
+          multiline
+          textAlignVertical="top"
+          style={screenStyles.createBodyInput}
+        />
+      ) : null}
+      {error ? <Text style={screenStyles.formError}>{error}</Text> : null}
       <PrimaryButton
-        label={type === 'Save Link' ? 'Save Bookmark' : type === 'Upload File' ? 'Choose File' : 'Save Note'}
-        onPress={() => router.back()}
+        label={saving ? 'Saving...' : type === 'Save Link' ? 'Save Bookmark' : 'Save Note'}
+        onPress={() => void save()}
       />
       <Pressable onPress={() => router.back()} style={screenStyles.cancelButton}>
         <Text style={screenStyles.cancelText}>Cancel</Text>
@@ -1050,16 +1258,6 @@ const screenStyles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '900',
   },
-  smallPreview: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  smallPreviewEmoji: {
-    fontSize: 22,
-  },
   bookmarkList: {
     backgroundColor: colors.surface,
     borderRadius: 16,
@@ -1103,46 +1301,6 @@ const screenStyles = StyleSheet.create({
     color: colors.ink,
     fontSize: 13,
     paddingVertical: 10,
-  },
-  recentSearches: {
-    gap: 17,
-    paddingTop: 5,
-  },
-  recentSearchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  clockIcon: {
-    color: colors.muted,
-    fontSize: 17,
-  },
-  recentSearchText: {
-    color: colors.ink,
-    fontSize: 13,
-  },
-  topicGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  topicCard: {
-    width: '48%',
-    minHeight: 88,
-    padding: 14,
-    borderRadius: 15,
-    backgroundColor: colors.surface,
-    borderColor: colors.line,
-    borderWidth: 1,
-  },
-  topicEmoji: {
-    fontSize: 22,
-  },
-  topicName: {
-    color: colors.ink,
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 8,
   },
   searchResults: {
     marginTop: 6,
@@ -1219,10 +1377,6 @@ const screenStyles = StyleSheet.create({
     color: colors.muted,
     fontSize: 10,
   },
-  syncStatus: {
-    color: colors.green,
-    fontSize: 10,
-  },
   toggle: {
     width: 37,
     height: 22,
@@ -1266,25 +1420,15 @@ const screenStyles = StyleSheet.create({
     overflow: 'hidden',
     marginHorizontal: -10,
   },
-  graphLine: {
-    position: 'absolute',
-    height: 2,
-    backgroundColor: '#D8CCFF',
-    transformOrigin: 'left',
-  },
   graphNode: {
     position: 'absolute',
-    width: 83,
-    height: 68,
-    borderRadius: 35,
+    width: 96,
+    height: 82,
+    borderRadius: 41,
     alignItems: 'center',
     justifyContent: 'center',
-    transform: [{ translateX: -41 }],
-  },
-  graphNodeCurrent: {
-    width: 69,
-    height: 69,
-    borderRadius: 35,
+    transform: [{ translateX: -48 }],
+    paddingHorizontal: 5,
   },
   graphNodeText: {
     color: colors.ink,
@@ -1292,36 +1436,10 @@ const screenStyles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
   },
-  graphNodeTextCurrent: {
-    color: colors.surface,
-    fontWeight: '800',
-    fontSize: 12,
-  },
-  graphLegend: {
-    position: 'absolute',
-    left: 16,
-    bottom: 4,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  legendCurrent: {
-    color: colors.purple,
-    fontSize: 13,
-  },
-  legendRelated: {
-    color: '#C2B2FF',
-    fontSize: 17,
-    marginLeft: 10,
-  },
-  legendText: {
+  graphNodeCategory: {
     color: colors.muted,
-    fontSize: 9,
-  },
-  detailTags: {
-    flexDirection: 'row',
-    marginLeft: -8,
-    marginBottom: 9,
+    fontSize: 8,
+    marginTop: 3,
   },
   detailTitle: {
     color: colors.ink,
@@ -1331,76 +1449,61 @@ const screenStyles = StyleSheet.create({
     letterSpacing: -0.5,
     marginBottom: 15,
   },
-  heroImage: {
-    height: 190,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    backgroundColor: '#D8C8B2',
-  },
-  heroEmoji: {
-    fontSize: 78,
-  },
-  heroCaption: {
-    position: 'absolute',
-    left: 13,
-    bottom: 12,
-    color: colors.surface,
-    fontSize: 9,
+  detailTitleInput: {
+    color: colors.ink,
+    fontSize: 24,
+    lineHeight: 30,
     fontWeight: '800',
-    letterSpacing: 1.5,
+    letterSpacing: -0.5,
+    marginBottom: 12,
+    paddingVertical: 4,
+  },
+  categoryInput: {
+    alignSelf: 'flex-start',
+    color: colors.purple,
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 14,
+    minWidth: 120,
+    paddingVertical: 4,
+  },
+  pinAction: {
+    alignSelf: 'flex-start',
+    paddingVertical: 10,
+    marginBottom: 8,
+  },
+  pinActionText: {
+    color: colors.purple,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  detailContentInput: {
+    minHeight: 280,
+    color: colors.ink,
+    fontSize: 14,
+    lineHeight: 22,
+    padding: 14,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    marginBottom: 15,
+  },
+  formError: {
+    color: '#B42318',
+    fontSize: 12,
+    marginBottom: 12,
+  },
+  deleteText: {
+    color: '#B42318',
+    fontSize: 12,
+    fontWeight: '700',
   },
   articleText: {
     color: colors.ink,
     fontSize: 13,
     lineHeight: 20,
     marginTop: 15,
-  },
-  checklist: {
-    marginTop: 12,
-    gap: 11,
-  },
-  checklistRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  checkbox: {
-    height: 17,
-    width: 17,
-    borderRadius: 5,
-    borderColor: '#C9C4D7',
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxChecked: {
-    backgroundColor: colors.purple,
-    borderColor: colors.purple,
-  },
-  checklistText: {
-    color: colors.ink,
-    fontSize: 12,
-  },
-  editorToolbar: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    marginTop: 24,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.line,
-  },
-  editorTool: {
-    width: 36,
-    height: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  editorToolText: {
-    color: colors.muted,
-    fontSize: 15,
-    fontWeight: '700',
   },
   createPage: {
     flexGrow: 1,

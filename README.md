@@ -1,5 +1,16 @@
 # Welcome to your Expo app 👋
 
+## Data architecture
+
+The app uses a local-first MVC structure for content:
+
+- **Models** in `src/infra/models` define WatermelonDB records for notes, bookmarks, and tasks.
+- **Controllers** in `src/controllers` own content creation, updates, deletion, and observable queries.
+- **Screens** in `src/components/screens.tsx` render the observed records and send user actions to controllers.
+- **Persistence** is provided by WatermelonDB/SQLite; schema changes are versioned in `src/infra/schemas/schema.ts` and `src/infra/db/migrations.ts`.
+
+Notes, bookmarks, and tasks are stored on-device and update reactively across the home, library, and search screens. This does not currently sync data to a remote service.
+
 This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
 
 ## Get started
